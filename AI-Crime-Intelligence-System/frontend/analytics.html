@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Analytics & reports · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div id="shell"></div>
+  <script src="js/app.js"></script>
+  <script>
+    const PRIORITY_COLOURS = ["#ef4444", "#f97316", "#eab308", "#22c55e"];
+    const PALETTE = ["#2563eb", "#06b6d4", "#8b5cf6", "#ef4444", "#f97316", "#eab308", "#22c55e", "#ec4899", "#14b8a6", "#64748b", "#a3e635", "#f43f5e"];
+
+    (async function () {
+      const profile = await CIS.requireAuth(["citizen", "officer", "admin"]);
+      CIS.mountShell("analytics", profile);
+      const content = document.getElementById("content");
+      const canExport = profile.role !== "citizen";
+
+      content.innerHTML = `
+        <div class="page-head">
+          <div>
+            <h1>Analytics & reports</h1>
+            <p class="muted">Figures are calculated from the complaint database. Changes appear as records are added.</p>
+          </div>
+          ${canExport ? '<button class="btn btn-primary" id="export-btn"><i class="fa-solid fa-file-csv"></i> Export CSV</button>' : ""}
+        </div>
+        <section class="grid grid-stats" id="kpis"></section>
+        <section class="grid grid-2" style="margin-top:1rem">
+          <div class="card"><div class="card-head"><h2>Crime category distribution</h2></div><div class="chart-box"><canvas id="c-category"></canvas></div></div>
+          <div class="card"><div class="card-head"><h2>Monthly complaint trends</h2></div><div class="chart-box"><canvas id="c-trend"></canvas></div></div>
+          <div class="card"><div class="card-head"><h2>Priority distribution</h2></div><div class="chart-box"><canvas id="c-priority"></canvas></div></div>
+          <div class="card"><div class="card-head"><h2>Resolution statistics</h2></div><div class="chart-box"><canvas id="c-resolution"></canvas></div></div>
+          <div class="card" style="grid-column:1/-1"><div class="card-head"><h2>Area-wise complaint distribution</h2></div><div class="chart-box" style="height:300px"><canvas id="c-area"></canvas></div></div>
+        </section>`;
+
+      const charts = [];
+      const fetchJSON = (url) => CIS.api(url);
+
+      try {
+        const [stats, cats, trend, mapData] = await Promise.all([
+          fetchJSON("/api/dashboard/statistics"),
+          fetchJSON("/api/dashboard/categories"),
+          fetchJSON("/api/dashboard/trends"),
+          fetchJSON("/api/dashboard/map"),
+        ]);
+
+        const kpis = [
+          ["Total complaints", stats.total_complaints, "fa-folder-open", ""],
+          ["Pending", stats.pending_complaints, "fa-hourglass-half", "warning"],
+          ["Critical", stats.critical_complaints, "fa-triangle-exclamation", "critical"],
+          ["Under investigation", stats.under_investigation, "fa-magnifying-glass", ""],
+          ["Resolved", stats.resolved_complaints, "fa-circle-check", "success"],
+        ];
+        if (stats.registered_users !== null) kpis.push(["Registered users", stats.registered_users, "fa-users", ""]);
+        document.getElementById("kpis").innerHTML = kpis.map(([label, value, icon, cls]) => `
+          <div class="card stat ${cls}"><div class="stat-icon"><i class="fa-solid ${icon}"></i></div>
+          <div><div class="stat-value">${value}</div><div class="stat-label">${label}</div></div></div>`).join("");
+
+        const common = { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { color: "#9ca3af" } } } };
+        const axisColor = { ticks: { color: "#9ca3af" }, grid: { color: "rgba(148,163,184,0.12)" } };
+
+        charts.push(new Chart(document.getElementById("c-category"), {
+          type: "doughnut",
+          data: { labels: cats.by_category.map((c) => c.category),
+            datasets: [{ data: cats.by_category.map((c) => c.count), backgroundColor: PALETTE }] },
+          options: { ...common, plugins: { ...common.plugins, legend: { position: "right", labels: { color: "#9ca3af" } } } },
+        }));
+        charts.push(new Chart(document.getElementById("c-trend"), {
+          type: "line",
+          data: { labels: trend.months.map((m) => m.month),
+            datasets: [{ label: "Complaints", data: trend.months.map((m) => m.count), borderColor: "#2563eb",
+              backgroundColor: "rgba(37,99,235,0.15)", fill: true, tension: 0.3 }] },
+          options: { ...common, scales: { x: axisColor, y: { ...axisColor, beginAtZero: true } } },
+        }));
+        charts.push(new Chart(document.getElementById("c-priority"), {
+          type: "bar",
+          data: { labels: cats.by_priority.map((p) => p.priority),
+            datasets: [{ label: "Complaints", data: cats.by_priority.map((p) => p.count), backgroundColor: PRIORITY_COLOURS }] },
+          options: { ...common, plugins: { legend: { display: false } }, scales: { x: axisColor, y: { ...axisColor, beginAtZero: true } } },
+        }));
+        charts.push(new Chart(document.getElementById("c-resolution"), {
+          type: "doughnut",
+          data: { labels: ["Resolved or closed", "Open"],
+            datasets: [{ data: [cats.resolution.resolved, cats.resolution.open], backgroundColor: ["#22c55e", "#f97316"] }] },
+          options: common,
+        }));
+
+        // Area distribution: exact markers (officers, admins) or aggregated areas (citizens).
+        const areaCounts = {};
+        if (mapData.privacy === "exact") {
+          mapData.markers.forEach((m) => { areaCounts[m.area] = (areaCounts[m.area] || 0) + 1; });
+        } else {
+          mapData.areas.forEach((a) => { areaCounts[a.area] = a.count; });
+        }
+        const areas = Object.entries(areaCounts).sort((a, b) => b[1] - a[1]);
+        charts.push(new Chart(document.getElementById("c-area"), {
+          type: "bar",
+          data: { labels: areas.map(([k]) => k),
+            datasets: [{ label: "Complaints", data: areas.map(([, v]) => v), backgroundColor: "#06b6d4" }] },
+          options: { ...common, plugins: { legend: { display: false } }, scales: { x: axisColor, y: { ...axisColor, beginAtZero: true } } },
+        }));
+      } catch (err) {
+        document.getElementById("kpis").innerHTML = CIS.emptyState("fa-triangle-exclamation", "Analytics could not be loaded.");
+      }
+
+      if (canExport) {
+        document.getElementById("export-btn").addEventListener("click", async (e) => {
+          await CIS.withBusy(e.currentTarget, async () => {
+            const res = await CIS.api("/api/reports/export", { raw: true });
+            const blob = await res.blob();
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = "complaints_export.csv";
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+          });
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

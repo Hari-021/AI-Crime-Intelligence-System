@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Command dashboard · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div id="shell"></div>
+  <script src="js/app.js"></script>
+  <script>
+    (async function () {
+      const profile = await CIS.requireAuth(["admin"]);
+      CIS.mountShell("admin", profile);
+      const content = document.getElementById("content");
+      content.innerHTML = `
+        <div class="page-head">
+          <div>
+            <h1>Command dashboard</h1>
+            <p class="muted">Live statistics from the complaint database. The feed refreshes every 20 seconds.</p>
+          </div>
+          <div class="small muted" id="last-updated"></div>
+        </div>
+        <section class="grid grid-stats" id="stats"></section>
+        <section class="grid grid-2" style="margin-top:1rem">
+          <div class="card"><div class="card-head"><h2>Priority distribution</h2></div><div class="chart-box"><canvas id="c-priority"></canvas></div></div>
+          <div class="card"><div class="card-head"><h2>Live feed</h2><span class="badge engine-badge">● Live</span></div><div id="feed"></div></div>
+        </section>
+        <section class="card" style="margin-top:1rem">
+          <div class="card-head"><h2>Recent complaints</h2><a class="small" href="tracking.html">All complaints</a></div>
+          <form class="toolbar" id="filters">
+            <input type="search" id="q" placeholder="Search ID or description" aria-label="Search complaints" style="min-width:240px">
+            <select id="f-priority" aria-label="Filter by priority"><option value="">All priorities</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option></select>
+            <select id="f-status" aria-label="Filter by status"><option value="">All statuses</option><option>Pending Review</option><option>Assigned</option><option>Under Investigation</option><option>Resolved</option><option>Closed</option></select>
+          </form>
+          <div id="recent"></div>
+        </section>`;
+
+      let priorityChart = null;
+      let seenIds = new Set();
+      let firstFeedLoad = true;
+
+      async function loadStats() {
+        const statsEl = document.getElementById("stats");
+        try {
+          const [s, cats] = await Promise.all([
+            CIS.api("/api/dashboard/statistics"),
+            CIS.api("/api/dashboard/categories"),
+          ]);
+          const cards = [
+            ["Total complaints", s.total_complaints, "fa-folder-open", ""],
+            ["Pending", s.pending_complaints, "fa-hourglass-half", "warning"],
+            ["Critical", s.critical_complaints, "fa-triangle-exclamation", "critical"],
+            ["Under investigation", s.under_investigation, "fa-magnifying-glass", ""],
+            ["Resolved", s.resolved_complaints, "fa-circle-check", "success"],
+            ["Registered users", s.registered_users, "fa-users", ""],
+          ];
+          statsEl.innerHTML = cards.map(([label, value, icon, cls]) => `
+            <div class="card stat ${cls}"><div class="stat-icon"><i class="fa-solid ${icon}"></i></div>
+            <div><div class="stat-value">${value}</div><div class="stat-label">${label}</div></div></div>`).join("");
+
+          const colours = ["#ef4444", "#f97316", "#eab308", "#22c55e"];
+          const data = cats.by_priority.map((p) => p.count);
+          if (!priorityChart) {
+            priorityChart = new Chart(document.getElementById("c-priority"), {
+              type: "bar",
+              data: { labels: cats.by_priority.map((p) => p.priority), datasets: [{ data, backgroundColor: colours }] },
+              options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
+                scales: { x: { ticks: { color: "#9ca3af" } }, y: { beginAtZero: true, ticks: { color: "#9ca3af" } } } },
+            });
+          } else {
+            priorityChart.data.datasets[0].data = data;
+            priorityChart.update();
+          }
+          document.getElementById("last-updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+        } catch (err) {
+          statsEl.innerHTML = CIS.emptyState("fa-triangle-exclamation", "Statistics could not be loaded.");
+        }
+      }
+
+      async function loadFeed() {
+        try {
+          const rows = await CIS.api("/api/complaints?limit=8");
+          const fresh = rows.filter((r) => !seenIds.has(r.id));
+          rows.forEach((r) => seenIds.add(r.id));
+          if (!firstFeedLoad && fresh.length) {
+            CIS.toast(`${fresh.length} new complaint(s) received.`, "info");
+            loadStats();
+            loadRecent();
+          }
+          firstFeedLoad = false;
+          document.getElementById("feed").innerHTML = rows.length ? rows.map((r) => `
+            <div style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.55rem 0;border-bottom:1px solid var(--border)">
+              <div><a href="details.html?id=${r.id}">${CIS.esc(r.complaint_id)}</a>
+                <div class="small muted">${CIS.esc(r.category)} · ${CIS.fmtDate(r.created_at, false)}</div></div>
+              ${CIS.priorityBadge(r.priority)}
+            </div>`).join("") : CIS.emptyState("fa-bell-slash", "No complaints yet.");
+        } catch (err) { /* keep the previous feed */ }
+      }
+
+      async function loadRecent() {
+        const el = document.getElementById("recent");
+        CIS.setLoading(el, 4);
+        const p = new URLSearchParams({ limit: 10 });
+        if (document.getElementById("q").value.trim()) p.set("search", document.getElementById("q").value.trim());
+        if (document.getElementById("f-priority").value) p.set("priority", document.getElementById("f-priority").value);
+        if (document.getElementById("f-status").value) p.set("status", document.getElementById("f-status").value);
+        try {
+          const rows = await CIS.api(`/api/complaints?${p.toString()}`);
+          el.innerHTML = rows.length ? `
+            <div class="table-wrap"><table>
+              <thead><tr><th>ID</th><th>Category</th><th>Priority</th><th>Status</th><th>Officer</th><th>Filed</th></tr></thead>
+              <tbody>${rows.map((c) => `
+                <tr>
+                  <td><a href="details.html?id=${c.id}"><strong>${CIS.esc(c.complaint_id)}</strong></a></td>
+                  <td>${CIS.esc(c.category)}</td>
+                  <td>${CIS.priorityBadge(c.priority)}</td>
+                  <td>${CIS.statusBadge(c.status)}</td>
+                  <td class="small">${c.assigned_officer_id ? "#" + c.assigned_officer_id : '<span class="muted">Unassigned</span>'}</td>
+                  <td class="small">${CIS.fmtDate(c.created_at, false)}</td>
+                </tr>`).join("")}</tbody>
+            </table></div>` : CIS.emptyState("fa-inbox", "No complaints match these filters.");
+        } catch (err) {
+          el.innerHTML = CIS.emptyState("fa-triangle-exclamation", "Complaints could not be loaded.");
+        }
+      }
+
+      let timer;
+      document.getElementById("q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(loadRecent, 300); });
+      ["f-priority", "f-status"].forEach((id) => document.getElementById(id).addEventListener("change", loadRecent));
+      document.getElementById("filters").addEventListener("submit", (e) => e.preventDefault());
+
+      await Promise.all([loadStats(), loadFeed(), loadRecent()]);
+      setInterval(() => { loadFeed(); loadStats(); }, 20000);
+    })();
+  </script>
+</body>
+</html>

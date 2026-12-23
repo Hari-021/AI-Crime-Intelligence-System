@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Create account · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="auth-wrap">
+    <div class="auth-card">
+      <div class="brand">
+        <div class="brand-mark"><i class="fa-solid fa-user-plus"></i></div>
+        <div>Create a citizen account<div class="small muted" style="font-weight:400">Used to file and track your complaints</div></div>
+      </div>
+      <form class="card glass" id="register-form" novalidate>
+        <div class="field" style="margin-bottom:0.9rem">
+          <label for="full_name">Full name</label>
+          <input id="full_name" autocomplete="name" required maxlength="120">
+          <div class="field-error" aria-live="polite"></div>
+        </div>
+        <div class="field" style="margin-bottom:0.9rem">
+          <label for="email">Email</label>
+          <input id="email" type="email" autocomplete="email" required>
+          <div class="field-error" aria-live="polite"></div>
+        </div>
+        <div class="field" style="margin-bottom:0.9rem">
+          <label for="phone">Contact number (optional)</label>
+          <input id="phone" type="tel" autocomplete="tel" placeholder="+91 98765 43210">
+          <div class="field-error" aria-live="polite"></div>
+        </div>
+        <div class="field" style="margin-bottom:0.4rem">
+          <label for="password">Password</label>
+          <input id="password" type="password" autocomplete="new-password" required minlength="8">
+          <div class="field-error" aria-live="polite"></div>
+        </div>
+        <div class="small muted" id="strength" style="margin-bottom:0.9rem">Use at least 8 characters with a letter and a number.</div>
+        <button class="btn btn-primary" style="width:100%" type="submit" id="submit-btn">
+          <i class="fa-solid fa-check"></i> Create account
+        </button>
+        <p class="small muted" style="margin-top:1rem;text-align:center">Already registered? <a href="login.html">Sign in</a></p>
+      </form>
+      <div class="disclaimer" style="margin-top:1rem">Academic prototype. For emergencies, contact official emergency services directly.</div>
+    </div>
+  </div>
+  <script src="js/app.js"></script>
+  <script>
+    (function () {
+      CIS.initTheme();
+      const form = document.getElementById("register-form");
+      const fields = {
+        full_name: document.getElementById("full_name"),
+        email: document.getElementById("email"),
+        phone: document.getElementById("phone"),
+        password: document.getElementById("password"),
+      };
+      const btn = document.getElementById("submit-btn");
+      const strength = document.getElementById("strength");
+
+      fields.password.addEventListener("input", () => {
+        const v = fields.password.value;
+        const ok = v.length >= 8 && /[A-Za-z]/.test(v) && /\d/.test(v);
+        strength.textContent = ok ? "Password meets the requirements." : "Use at least 8 characters with a letter and a number.";
+        strength.style.color = ok ? "var(--success)" : "";
+      });
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        Object.values(fields).forEach((f) => CIS.setFieldError(f, ""));
+        let valid = true;
+        if (fields.full_name.value.trim().length < 2) { CIS.setFieldError(fields.full_name, "Enter your full name"); valid = false; }
+        if (!CIS.isEmail(fields.email.value.trim())) { CIS.setFieldError(fields.email, "Enter a valid email address"); valid = false; }
+        if (!CIS.isPhone(fields.phone.value.trim())) { CIS.setFieldError(fields.phone, "Enter a valid phone number"); valid = false; }
+        const pw = fields.password.value;
+        if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) {
+          CIS.setFieldError(fields.password, "Password needs 8+ characters, a letter and a number"); valid = false;
+        }
+        if (!valid) return;
+
+        await CIS.withBusy(btn, async () => {
+          try {
+            const data = await CIS.api("/api/auth/register", {
+              method: "POST", auth: false,
+              body: {
+                full_name: fields.full_name.value.trim(),
+                email: fields.email.value.trim(),
+                phone: fields.phone.value.trim() || null,
+                password: pw,
+              },
+            });
+            CIS.saveSession(data.access_token, data.role);
+            await CIS.loadProfile();
+            CIS.toast("Account created. Welcome!", "success");
+            window.location.href = "dashboard.html";
+          } catch (err) {
+            CIS.setFieldError(fields.email, err.message.includes("exists") ? err.message : "");
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

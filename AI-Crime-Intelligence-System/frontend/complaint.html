@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Register complaint · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="shell"></div>
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/complaint-form.js"></script>
+  <script>
+    (async function () {
+      const profile = await CIS.requireAuth(["citizen"]);
+      CIS.mountShell("complaint", profile);
+      const content = document.getElementById("content");
+
+      content.innerHTML = `
+        <div class="page-head">
+          <div>
+            <h1>Register a complaint</h1>
+            <p class="muted">Type the details below. You can also <a href="voice.html">speak your complaint</a> or
+              <a href="evidence.html">submit an image</a>.</p>
+          </div>
+        </div>
+        <div class="disclaimer">Do not use this form for emergencies. Call official emergency services directly.
+          Information you enter is checked by an officer; the AI result is only a suggestion.</div>
+        <form id="complaint-form" class="card" novalidate>
+          <h2>Your details</h2>
+          <div class="form-grid" style="margin-bottom:1.2rem">
+            <div class="field">
+              <label for="contact_name">Full name</label>
+              <input id="contact_name" maxlength="120" placeholder="Defaults to your account name">
+              <div class="field-error"></div>
+            </div>
+            <div class="field">
+              <label for="contact_phone">Contact number</label>
+              <input id="contact_phone" type="tel" maxlength="20" placeholder="+91 98765 43210">
+              <div class="field-error"></div>
+            </div>
+          </div>
+
+          <h2>Incident</h2>
+          <div class="form-grid">
+            <div class="field full">
+              <label for="description">Incident description</label>
+              <textarea id="description" maxlength="5000" placeholder="What happened? Include who, what, when and any injuries or threats."></textarea>
+              <div class="field-error"></div>
+              <div class="small muted" id="desc-count" style="text-align:right">0 / 5000</div>
+            </div>
+            <div class="field">
+              <label for="incident_datetime">Date and time of incident</label>
+              <input id="incident_datetime" type="datetime-local">
+              <div class="field-error"></div>
+            </div>
+            <div class="field">
+              <label for="address">Incident address</label>
+              <input id="address" maxlength="300" placeholder="Street, locality, Hyderabad">
+              <div class="field-error"></div>
+            </div>
+            <div class="field full">
+              <label for="extra_info">Additional information (optional)</label>
+              <textarea id="extra_info" maxlength="2000" style="min-height:70px" placeholder="Vehicle number, witnesses, CCTV, transaction references..."></textarea>
+              <div class="field-error"></div>
+            </div>
+          </div>
+
+          <h2 style="margin-top:1.2rem">Location on map</h2>
+          <div class="toolbar">
+            <button type="button" class="btn btn-ghost btn-sm" id="use-location"><i class="fa-solid fa-location-crosshairs"></i> Use my current location</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="clear-location"><i class="fa-solid fa-eraser"></i> Clear point</button>
+          </div>
+          <div class="small muted" id="loc-status">No point selected. The address will be converted to coordinates on submit.</div>
+          <div id="pick-map" style="margin-bottom:1rem"></div>
+          <input type="hidden" id="latitude">
+          <input type="hidden" id="longitude">
+
+          <div style="display:flex;gap:0.6rem;justify-content:flex-end;flex-wrap:wrap;margin-top:1rem">
+            <a class="btn btn-ghost" href="dashboard.html">Cancel</a>
+            <button class="btn btn-primary" type="submit" id="submit-btn"><i class="fa-solid fa-paper-plane"></i> Submit complaint</button>
+          </div>
+        </form>`;
+
+      const $ = (id) => document.getElementById(id);
+      const picker = CISForm.initLocationPicker({
+        mapId: "pick-map",
+        latInput: $("latitude"), lonInput: $("longitude"), addressInput: $("address"),
+        statusEl: $("loc-status"), useLocationBtn: $("use-location"),
+      });
+      $("clear-location").addEventListener("click", () => picker.clear());
+
+      const desc = $("description");
+      desc.addEventListener("input", () => { $("desc-count").textContent = `${desc.value.length} / 5000`; });
+
+      const max = new Date(); max.setMinutes(max.getMinutes() - max.getTimezoneOffset());
+      $("incident_datetime").max = max.toISOString().slice(0, 16);
+
+      $("complaint-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const ok = CISForm.validateCore({
+          description: desc.value, incidentDatetime: $("incident_datetime").value,
+          descriptionEl: desc, datetimeEl: $("incident_datetime"),
+        });
+        if (!ok) { CIS.toast("Please correct the highlighted fields.", "warning"); return; }
+        if (!$("address").value.trim() && !$("latitude").value) {
+          CIS.setFieldError($("address"), "Enter an address or pick a point on the map");
+          return;
+        }
+        CIS.setFieldError($("address"), "");
+        const btn = $("submit-btn");
+        await CIS.withBusy(btn, async () => {
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Submitting';
+          const payload = CISForm.buildPayload({
+            description: desc.value,
+            contactName: $("contact_name").value,
+            contactPhone: $("contact_phone").value,
+            incidentDatetime: $("incident_datetime").value,
+            address: $("address").value,
+            latitude: $("latitude").value,
+            longitude: $("longitude").value,
+            source: "text",
+            extraInfo: $("extra_info").value,
+          });
+          const created = await CISForm.submit(payload);
+          CIS.toast(`Complaint ${created.complaint_id} received.`, "success");
+          window.location.href = `details.html?id=${created.id}`;
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

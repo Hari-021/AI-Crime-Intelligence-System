@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Log in · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="auth-wrap">
+    <div class="auth-card">
+      <div class="brand">
+        <div class="brand-mark"><i class="fa-solid fa-shield-halved"></i></div>
+        <div>AI Crime Intelligence<div class="small muted" style="font-weight:400">Sign in to continue</div></div>
+      </div>
+      <form class="card glass" id="login-form" novalidate>
+        <div class="field" style="margin-bottom:0.9rem">
+          <label for="email">Email</label>
+          <input id="email" type="email" autocomplete="username" required>
+          <div class="field-error" aria-live="polite"></div>
+        </div>
+        <div class="field" style="margin-bottom:0.9rem">
+          <label for="password">Password</label>
+          <input id="password" type="password" autocomplete="current-password" required>
+          <div class="field-error" aria-live="polite"></div>
+        </div>
+        <button class="btn btn-primary" style="width:100%" type="submit" id="submit-btn">
+          <i class="fa-solid fa-right-to-bracket"></i> Sign in
+        </button>
+        <p class="small muted" style="margin-top:1rem;text-align:center">No account? <a href="register.html">Register as a citizen</a></p>
+      </form>
+      <details class="card" style="margin-top:1rem">
+        <summary style="cursor:pointer;font-weight:600">Demo accounts (fictional data)</summary>
+        <div class="small" style="margin-top:0.6rem">
+          <p><strong>Citizen:</strong> citizen@cis.demo / Citizen@12345</p>
+          <p><strong>Officer:</strong> officer@cis.demo / Officer@12345</p>
+          <p><strong>Administrator:</strong> admin@cis.demo / Admin@12345</p>
+        </div>
+      </details>
+      <div class="disclaimer" style="margin-top:1rem">Academic prototype. For emergencies, contact official emergency services directly.</div>
+    </div>
+  </div>
+  <script src="js/app.js"></script>
+  <script>
+    (function () {
+      CIS.initTheme();
+      const form = document.getElementById("login-form");
+      const email = document.getElementById("email");
+      const password = document.getElementById("password");
+      const btn = document.getElementById("submit-btn");
+
+      if (CIS.token) {
+        CIS.loadProfile().then((p) => { window.location.href = CIS.homeFor(p.role); }).catch(() => CIS.logout(false));
+      }
+
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        let valid = true;
+        CIS.setFieldError(email, "");
+        CIS.setFieldError(password, "");
+        if (!CIS.isEmail(email.value.trim())) { CIS.setFieldError(email, "Enter a valid email address"); valid = false; }
+        if (!password.value) { CIS.setFieldError(password, "Enter your password"); valid = false; }
+        if (!valid) return;
+
+        await CIS.withBusy(btn, async () => {
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Signing in';
+          try {
+            const data = await CIS.api("/api/auth/login", {
+              method: "POST", auth: false,
+              body: { email: email.value.trim(), password: password.value },
+            });
+            CIS.saveSession(data.access_token, data.role);
+            const profile = await CIS.loadProfile();
+            CIS.toast("Signed in successfully", "success");
+            window.location.href = CIS.homeFor(profile.role);
+          } catch (err) {
+            CIS.setFieldError(password, err.message);
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

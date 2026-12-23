@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Image evidence · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="shell"></div>
+  <script src="js/app.js"></script>
+  <script src="js/complaint-form.js"></script>
+  <script>
+    (async function () {
+      const profile = await CIS.requireAuth(["citizen"]);
+      CIS.mountShell("evidence", profile);
+      const content = document.getElementById("content");
+
+      content.innerHTML = `
+        <div class="page-head">
+          <div>
+            <h1>Image evidence</h1>
+            <p class="muted">Upload a JPG, JPEG or PNG photo, such as a document, receipt or damage photo. Text in the image is read automatically and you verify it before anything is filed.</p>
+          </div>
+        </div>
+        <div class="grid grid-2">
+          <section class="card">
+            <h2>1. Choose an image</h2>
+            <div class="field">
+              <label for="image-file">Image file (JPG, JPEG or PNG, up to 10 MB)</label>
+              <input id="image-file" type="file" accept="image/jpeg,image/png">
+            </div>
+            <div style="margin-top:1rem;border:1px dashed var(--border);border-radius:10px;padding:0.5rem;min-height:200px;display:grid;place-items:center">
+              <img id="preview" alt="Preview of the selected evidence image" class="hidden" style="max-width:100%;max-height:360px;border-radius:8px">
+              <span id="preview-empty" class="muted small">No image selected</span>
+            </div>
+            <button class="btn btn-ghost" id="ocr-btn" type="button" style="margin-top:0.9rem" disabled>
+              <i class="fa-solid fa-font"></i> Extract text from image
+            </button>
+            <p class="small muted" id="ocr-note" style="margin-top:0.8rem"></p>
+          </section>
+
+          <section class="card">
+            <h2>2. Verify and file</h2>
+            <div class="field">
+              <label for="ocr-text">Text read from the image (correct it if needed)</label>
+              <textarea id="ocr-text" maxlength="5000" style="min-height:140px" placeholder="Extracted text appears here, or type the details yourself."></textarea>
+            </div>
+            <div class="field" style="margin-top:0.9rem">
+              <label for="description">Describe the incident</label>
+              <textarea id="description" maxlength="5000" style="min-height:100px" placeholder="Explain what the image shows and what happened."></textarea>
+              <div class="field-error"></div>
+            </div>
+            <div class="form-grid" style="margin-top:0.9rem">
+              <div class="field">
+                <label for="address">Incident address</label>
+                <input id="address" maxlength="300">
+              </div>
+              <div class="field">
+                <label for="incident_datetime">Date and time of incident</label>
+                <input id="incident_datetime" type="datetime-local">
+                <div class="field-error"></div>
+              </div>
+            </div>
+            <label style="display:flex;gap:0.5rem;align-items:center;margin-top:0.9rem;font-weight:400">
+              <input type="checkbox" id="verified" style="width:auto"> I have checked the extracted text and confirm it is accurate.
+            </label>
+            <div style="display:flex;justify-content:flex-end;margin-top:1rem">
+              <button class="btn btn-primary" id="submit-btn" type="button"><i class="fa-solid fa-paper-plane"></i> File complaint with evidence</button>
+            </div>
+          </section>
+        </div>`;
+
+      const $ = (id) => document.getElementById(id);
+      let selectedFile = null;
+
+      $("image-file").addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (!CISForm.previewImage(file, $("preview"))) { e.target.value = ""; return; }
+        selectedFile = file;
+        $("preview-empty").classList.add("hidden");
+        $("ocr-btn").disabled = false;
+        $("ocr-note").textContent = "";
+      });
+
+      $("ocr-btn").addEventListener("click", async () => {
+        if (!selectedFile) return;
+        const btn = $("ocr-btn");
+        await CIS.withBusy(btn, async () => {
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Reading image';
+          const form = new FormData();
+          form.append("file", selectedFile);
+          try {
+            const data = await CIS.api("/api/ai/extract-image", { method: "POST", form });
+            $("ocr-text").value = data.extracted_text;
+            $("ocr-note").textContent = data.extracted_text
+              ? "Text extracted. Please verify it before filing."
+              : "No readable text was found. Describe the image in the box below.";
+          } catch (err) {
+            $("ocr-note").textContent = err.message + " You can type the details manually.";
+            CIS.toast(err.message, "warning");
+          }
+        });
+      });
+
+      $("submit-btn").addEventListener("click", async () => {
+        const desc = $("description");
+        const ok = CISForm.validateCore({
+          description: desc.value, incidentDatetime: $("incident_datetime").value,
+          descriptionEl: desc, datetimeEl: $("incident_datetime"),
+        });
+        if (!ok) { CIS.toast("Please check the highlighted fields.", "warning"); return; }
+        if (!selectedFile) { CIS.toast("Please choose an image to attach.", "warning"); return; }
+        if (!$("verified").checked) { CIS.toast("Please confirm the extracted text is accurate.", "warning"); return; }
+
+        const btn = $("submit-btn");
+        await CIS.withBusy(btn, async () => {
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Filing';
+          const created = await CISForm.submit(CISForm.buildPayload({
+            description: desc.value,
+            incidentDatetime: $("incident_datetime").value,
+            address: $("address").value,
+            source: "image",
+            extraInfo: $("ocr-text").value ? "Text from evidence image: " + $("ocr-text").value : null,
+          }));
+          const evidence = new FormData();
+          evidence.append("file", selectedFile);
+          await CIS.api(`/api/complaints/${created.id}/evidence`, { method: "POST", form: evidence });
+          CIS.toast(`Complaint ${created.complaint_id} filed with evidence.`, "success");
+          window.location.href = `details.html?id=${created.id}`;
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
