@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Complaint details · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="shell"></div>
+  <script src="js/app.js"></script>
+  <script>
+    /* Allowed next statuses; mirrors the server-side workflow in complaint_service.py */
+    const NEXT = {
+      "Submitted": ["Pending Review"],
+      "AI Analysis": ["Pending Review"],
+      "Pending Review": ["Assigned", "Closed"],
+      "Assigned": ["Under Investigation", "Pending Review", "Closed"],
+      "Under Investigation": ["Resolved", "Assigned"],
+      "Resolved": ["Closed", "Under Investigation"],
+      "Closed": [],
+    };
+    const PRIORITIES = ["Critical", "High", "Medium", "Low"];
+
+    (async function () {
+      const profile = await CIS.requireAuth(["citizen", "officer", "admin"]);
+      CIS.mountShell("tracking", profile);
+      const content = document.getElementById("content");
+      const id = new URLSearchParams(location.search).get("id");
+      if (!id) { content.innerHTML = CIS.emptyState("fa-circle-question", "No complaint selected."); return; }
+
+      CIS.setLoading(content, 6);
+      let c;
+      try {
+        c = await CIS.api(`/api/complaints/${encodeURIComponent(id)}`);
+      } catch (err) {
+        content.innerHTML = CIS.emptyState("fa-lock", "This complaint is not available to your account.");
+        return;
+      }
+      render(c);
+
+      function render(c) {
+        const a = (c.analyses && c.analyses.length) ? c.analyses[c.analyses.length - 1] : null;
+        const canEdit = profile.role === "citizen" && c.user_id === profile.id && ["Submitted", "AI Analysis", "Pending Review"].includes(c.status);
+        const isStaff = profile.role === "officer" || profile.role === "admin";
+        const transitions = (NEXT[c.status] || []);
+
+        content.innerHTML = `
+          <div class="page-head">
+            <div>
+              <div class="small muted"><a href="tracking.html">&larr; Back to complaints</a></div>
+              <h1>${CIS.esc(c.complaint_id)}</h1>
+              <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+                ${CIS.priorityBadge(c.priority)} ${CIS.statusBadge(c.status)}
+                <span class="badge s-badge">${CIS.esc(c.category)}</span>
+              </div>
+            </div>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+              <button class="btn btn-ghost" id="pdf-btn"><i class="fa-solid fa-file-pdf"></i> Download PDF report</button>
+            </div>
+          </div>
+          <div class="disclaimer">AI analysis below is a suggestion for review. It does not determine guilt and is not a final decision.</div>
+
+          <div class="grid grid-2">
+            <section class="card">
+              <div class="card-head"><h2>Incident</h2>${canEdit ? '<button class="btn btn-ghost btn-sm" id="edit-btn"><i class="fa-solid fa-pen"></i> Edit</button>' : ""}</div>
+              <div id="incident-view">
+                <p>${CIS.esc(c.description)}</p>
+                <p class="small muted"><strong>Incident time:</strong> ${CIS.fmtDate(c.incident_datetime)}</p>
+                <p class="small muted"><strong>Address:</strong> ${CIS.esc(c.address || "Not provided")}</p>
+                <p class="small muted"><strong>Filed:</strong> ${CIS.fmtDate(c.created_at)}</p>
+                ${c.assigned_officer_id ? `<p class="small muted"><strong>Assigned officer ID:</strong> ${c.assigned_officer_id}</p>` : ""}
+              </div>
+              <div id="incident-edit" class="hidden">
+                <div class="field"><label for="e-desc">Description</label><textarea id="e-desc">${CIS.esc(c.description)}</textarea></div>
+                <div class="field" style="margin-top:0.7rem"><label for="e-addr">Address</label><input id="e-addr" value="${CIS.esc(c.address || "")}"></div>
+                <div style="display:flex;gap:0.5rem;justify-content:flex-end;margin-top:0.8rem">
+                  <button class="btn btn-ghost btn-sm" id="cancel-edit">Cancel</button>
+                  <button class="btn btn-primary btn-sm" id="save-edit">Save changes</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="card-head"><h2>AI analysis</h2>
+                ${a ? `<span class="badge engine-badge">${a.engine === "gemini" ? "Gemini AI" : a.engine === "human_review" ? "Officer review" : "Offline rules (fallback)"}</span>` : ""}</div>
+              ${a ? `
+                <p><strong>Summary:</strong> ${CIS.esc(a.summary || "Not available")}</p>
+                <p><strong>Priority reason:</strong> ${CIS.esc(a.priority_reason || "Not available")}</p>
+                <p><strong>Recommended department:</strong> ${CIS.esc(a.recommended_department || "Not assigned")}</p>
+                <p><strong>Keywords:</strong> ${(a.keywords || []).map((k) => `<span class="badge s-badge">${CIS.esc(k)}</span>`).join(" ") || '<span class="muted">None</span>'}</p>
+                <div><strong>Missing information</strong>
+                  <ul>${(a.missing_information || []).map((m) => `<li>${CIS.esc(m)}</li>`).join("") || '<li class="muted">None identified</li>'}</ul>
+                </div>
+                <p class="small muted">Human review required before any action.</p>` : CIS.emptyState("fa-robot", "No AI analysis recorded.")}
+            </section>
+          </div>
+
+          <div class="grid grid-2" style="margin-top:1rem">
+            <section class="card">
+              <h2>Status history</h2>
+              <ul class="timeline">
+                ${(c.history || []).map((h) => `
+                  <li><strong>${CIS.esc(h.new_status)}</strong>
+                    <div class="small muted">${CIS.fmtDate(h.updated_at)}${h.previous_status ? " · from " + CIS.esc(h.previous_status) : ""}</div>
+                    ${h.remarks ? `<div class="small">${CIS.esc(h.remarks)}</div>` : ""}
+                  </li>`).join("") || '<li class="muted">No history yet.</li>'}
+              </ul>
+            </section>
+
+            <section class="card">
+              <h2>Evidence</h2>
+              ${(c.evidence || []).length ? `<ul>${c.evidence.map((e) => `<li>${CIS.esc(e.file_type)} · ${CIS.fmtDate(e.uploaded_at)}</li>`).join("")}</ul>` : '<p class="muted small">No evidence files attached.</p>'}
+              ${isStaff ? '<p class="small muted">Image files are stored privately and are reviewed through the case record.</p>' : ""}
+            </section>
+          </div>
+
+          ${isStaff ? `
+          <section class="card" style="margin-top:1rem">
+            <h2>Case actions</h2>
+            <div class="form-grid">
+              ${profile.role === "admin" ? `
+              <div class="field">
+                <label for="officer-select">Assign to officer</label>
+                <div style="display:flex;gap:0.5rem"><select id="officer-select"><option value="">Loading officers...</option></select>
+                  <button class="btn btn-primary btn-sm" id="assign-btn">Assign</button></div>
+              </div>` : ""}
+              ${profile.role === "officer" || profile.role === "admin" ? `
+              <div class="field">
+                <label for="priority-select">Confirm or modify priority</label>
+                <select id="priority-select">${PRIORITIES.map((p) => `<option ${p === c.priority ? "selected" : ""}>${p}</option>`).join("")}</select>
+                <input id="priority-reason" maxlength="1000" placeholder="Reason for this priority (required)">
+                <button class="btn btn-ghost btn-sm" id="priority-btn">Save priority</button>
+              </div>` : ""}
+              <div class="field">
+                <label for="next-status">Update status</label>
+                <select id="next-status" ${transitions.length ? "" : "disabled"}>
+                  ${transitions.length ? transitions.map((t) => `<option>${t}</option>`).join("") : "<option>No further transitions</option>"}
+                </select>
+                <input id="status-remarks" maxlength="2000" placeholder="Remarks for the record (optional)">
+                <button class="btn btn-primary btn-sm" id="status-btn" ${transitions.length ? "" : "disabled"}>Update status</button>
+              </div>
+            </div>
+          </section>` : ""}`;
+
+        bind(c);
+      }
+
+      function bind(c) {
+        document.getElementById("pdf-btn").addEventListener("click", async (e) => {
+          await CIS.withBusy(e.currentTarget, async () => {
+            const res = await CIS.api(`/api/reports/${c.id}/pdf`, { raw: true });
+            const blob = await res.blob();
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = `${c.complaint_id}.pdf`;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+          });
+        });
+
+        const editBtn = document.getElementById("edit-btn");
+        if (editBtn) {
+          editBtn.addEventListener("click", () => {
+            document.getElementById("incident-view").classList.add("hidden");
+            document.getElementById("incident-edit").classList.remove("hidden");
+          });
+          document.getElementById("cancel-edit").addEventListener("click", () => {
+            document.getElementById("incident-view").classList.remove("hidden");
+            document.getElementById("incident-edit").classList.add("hidden");
+          });
+          document.getElementById("save-edit").addEventListener("click", async (e) => {
+            const desc = document.getElementById("e-desc").value.trim();
+            if (desc.length < 10) { CIS.toast("Description must be at least 10 characters.", "warning"); return; }
+            await CIS.withBusy(e.currentTarget, async () => {
+              await CIS.api(`/api/complaints/${c.id}`, { method: "PUT", body: { description: desc, address: document.getElementById("e-addr").value.trim() || null } });
+              CIS.toast("Complaint updated.", "success");
+              location.reload();
+            });
+          });
+        }
+
+        if (profile.role === "admin") {
+          const select = document.getElementById("officer-select");
+          CIS.api("/api/admin/officers").then((officers) => {
+            select.innerHTML = officers.map((o) => `<option value="${o.id}">${CIS.esc(o.full_name)}</option>`).join("") || '<option value="">No active officers</option>';
+          }).catch(() => { select.innerHTML = '<option value="">Could not load officers</option>'; });
+          document.getElementById("assign-btn").addEventListener("click", async (e) => {
+            if (!select.value) return;
+            await CIS.withBusy(e.currentTarget, async () => {
+              await CIS.api(`/api/complaints/${c.id}/assign`, { method: "PATCH", body: { officer_id: Number(select.value) } });
+              CIS.toast("Complaint assigned.", "success");
+              location.reload();
+            });
+          });
+        }
+
+        const prBtn = document.getElementById("priority-btn");
+        if (prBtn) {
+          prBtn.addEventListener("click", async (e) => {
+            const reason = document.getElementById("priority-reason").value.trim();
+            if (reason.length < 3) { CIS.toast("Give a reason for changing the priority.", "warning"); return; }
+            await CIS.withBusy(e.currentTarget, async () => {
+              await CIS.api(`/api/complaints/${c.id}/priority`, {
+                method: "PATCH",
+                body: { priority: document.getElementById("priority-select").value, reason },
+              });
+              CIS.toast("Priority updated.", "success");
+              location.reload();
+            });
+          });
+        }
+
+        const stBtn = document.getElementById("status-btn");
+        if (stBtn) {
+          stBtn.addEventListener("click", async (e) => {
+            await CIS.withBusy(e.currentTarget, async () => {
+              await CIS.api(`/api/complaints/${c.id}/status`, {
+                method: "PATCH",
+                body: {
+                  status: document.getElementById("next-status").value,
+                  remarks: document.getElementById("status-remarks").value.trim() || null,
+                },
+              });
+              CIS.toast("Status updated.", "success");
+              location.reload();
+            });
+          });
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

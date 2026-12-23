@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Voice complaint · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="shell"></div>
+  <script src="js/app.js"></script>
+  <script src="js/complaint-form.js"></script>
+  <script>
+    (async function () {
+      const profile = await CIS.requireAuth(["citizen"]);
+      CIS.mountShell("voice", profile);
+      const content = document.getElementById("content");
+
+      content.innerHTML = `
+        <div class="page-head">
+          <div>
+            <h1>Voice complaint</h1>
+            <p class="muted">Record or upload a spoken description in English, Telugu or Hindi. Review the transcript before you submit.</p>
+          </div>
+        </div>
+        <div class="grid grid-2">
+          <section class="card">
+            <h2>1. Provide the audio</h2>
+            <div class="form-grid" style="margin-bottom:0.9rem">
+              <div class="field">
+                <label for="language">Spoken language</label>
+                <select id="language">
+                  <option value="">Detect automatically</option>
+                  <option value="en">English</option>
+                  <option value="te">Telugu</option>
+                  <option value="hi">Hindi</option>
+                </select>
+              </div>
+            </div>
+            <div class="toolbar">
+              <button class="btn btn-primary" id="rec-start" type="button"><i class="fa-solid fa-microphone"></i> Start recording</button>
+              <button class="btn btn-danger hidden" id="rec-stop" type="button"><i class="fa-solid fa-stop"></i> Stop</button>
+            </div>
+            <div class="small muted" id="rec-status" aria-live="polite">Microphone is used only while you record. Permission is requested by your browser.</div>
+            <hr style="border:0;border-top:1px solid var(--border);margin:1rem 0">
+            <div class="field">
+              <label for="audio-file">Or upload an audio file (WAV, MP3, OGG or WebM, up to 10 MB)</label>
+              <input id="audio-file" type="file" accept="audio/*">
+            </div>
+            <button class="btn btn-ghost" id="transcribe-btn" type="button" style="margin-top:0.9rem" disabled>
+              <i class="fa-solid fa-wand-magic-sparkles"></i> Transcribe
+            </button>
+            <p class="small muted" id="transcribe-note" style="margin-top:0.8rem"></p>
+          </section>
+
+          <section class="card">
+            <h2>2. Review the transcript</h2>
+            <div class="field">
+              <label for="transcript">Transcript (edit to correct any errors)</label>
+              <textarea id="transcript" maxlength="5000" style="min-height:180px" placeholder="The transcript will appear here, or type your complaint directly."></textarea>
+              <div class="field-error"></div>
+            </div>
+            <div class="form-grid" style="margin-top:0.9rem">
+              <div class="field">
+                <label for="address">Incident address</label>
+                <input id="address" maxlength="300" placeholder="Street, locality, Hyderabad">
+              </div>
+              <div class="field">
+                <label for="incident_datetime">Date and time of incident</label>
+                <input id="incident_datetime" type="datetime-local">
+                <div class="field-error"></div>
+              </div>
+            </div>
+            <label style="display:flex;gap:0.5rem;align-items:center;margin-top:0.9rem;font-weight:400">
+              <input type="checkbox" id="verified" style="width:auto"> I have reviewed the transcript and confirm it is accurate.
+            </label>
+            <div style="display:flex;justify-content:flex-end;margin-top:1rem">
+              <button class="btn btn-primary" id="submit-btn" type="button"><i class="fa-solid fa-paper-plane"></i> Submit complaint</button>
+            </div>
+          </section>
+        </div>`;
+
+      const $ = (id) => document.getElementById(id);
+      let recorder = null;
+      let chunks = [];
+      let audioBlob = null;
+
+      function setAudio(blob, label) {
+        audioBlob = blob;
+        $("transcribe-btn").disabled = !blob;
+        $("rec-status").textContent = label;
+      }
+
+      $("rec-start").addEventListener("click", async () => {
+        if (!navigator.mediaDevices || !window.MediaRecorder) {
+          CIS.toast("Recording is not supported in this browser. Upload an audio file instead.", "warning");
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          chunks = [];
+          recorder = new MediaRecorder(stream);
+          recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+          recorder.onstop = () => {
+            stream.getTracks().forEach((t) => t.stop());
+            const type = recorder.mimeType || "audio/webm";
+            setAudio(new Blob(chunks, { type }), "Recording ready. Click Transcribe to convert it to text.");
+          };
+          recorder.start();
+          $("rec-start").classList.add("hidden");
+          $("rec-stop").classList.remove("hidden");
+          $("rec-status").innerHTML = '<span class="badge p-Critical">● Recording</span>';
+        } catch (err) {
+          CIS.toast("Microphone permission was denied or unavailable.", "error");
+        }
+      });
+
+      $("rec-stop").addEventListener("click", () => {
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+        $("rec-stop").classList.add("hidden");
+        $("rec-start").classList.remove("hidden");
+      });
+
+      $("audio-file").addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (file.size > 10 * 1024 * 1024) { CIS.toast("Audio file must be 10 MB or smaller.", "error"); e.target.value = ""; return; }
+        setAudio(file, `Selected file: ${file.name}`);
+      });
+
+      $("transcribe-btn").addEventListener("click", async () => {
+        if (!audioBlob) return;
+        const btn = $("transcribe-btn");
+        await CIS.withBusy(btn, async () => {
+          btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Transcribing';
+          const form = new FormData();
+          form.append("file", audioBlob, "complaint-audio." + (audioBlob.type.includes("ogg") ? "ogg" : audioBlob.type.includes("wav") ? "wav" : "webm"));
+          if ($("language").value) form.append("language", $("language").value);
+          try {
+            const data = await CIS.api("/api/ai/transcribe", { method: "POST", form });
+            $("transcript").value = data.transcript;
+            $("transcribe-note").textContent = "Transcript ready. Check it carefully before submitting.";
+          } catch (err) {
+            $("transcribe-note").textContent = err.message + " You can type or paste the complaint into the transcript box instead.";
+            CIS.toast(err.message, "warning");
+          }
+        });
+      });
+
+      $("submit-btn").addEventListener("click", async () => {
+        const text = $("transcript");
+        const ok = CISForm.validateCore({
+          description: text.value, incidentDatetime: $("incident_datetime").value,
+          descriptionEl: text, datetimeEl: $("incident_datetime"),
+        });
+        if (!ok) { CIS.toast("Please check the transcript and date.", "warning"); return; }
+        if (!$("verified").checked) { CIS.toast("Please confirm the transcript is accurate.", "warning"); return; }
+        const btn = $("submit-btn");
+        await CIS.withBusy(btn, async () => {
+          const created = await CISForm.submit(CISForm.buildPayload({
+            description: text.value,
+            incidentDatetime: $("incident_datetime").value,
+            address: $("address").value,
+            source: "voice",
+          }));
+          CIS.toast(`Complaint ${created.complaint_id} received.`, "success");
+          window.location.href = `details.html?id=${created.id}`;
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

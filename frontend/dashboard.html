@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard · AI Crime Intelligence System</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div id="shell"></div>
+  <script src="js/app.js"></script>
+  <script>
+    (async function () {
+      const profile = await CIS.requireAuth(["citizen", "officer"]);
+      CIS.mountShell("dashboard", profile);
+      const content = document.getElementById("content");
+      const isOfficer = profile.role === "officer";
+
+      content.innerHTML = `
+        <div class="page-head">
+          <div>
+            <h1>${isOfficer ? "Officer dashboard" : "Welcome back, " + CIS.esc(profile.full_name.split(" ")[0])}</h1>
+            <p class="muted">${isOfficer ? "Cases currently assigned to you." : "Track the complaints you have filed."}</p>
+          </div>
+          <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+            ${isOfficer ? "" : '<a class="btn btn-primary" href="complaint.html"><i class="fa-solid fa-plus"></i> New complaint</a>'}
+            <a class="btn btn-ghost" href="tracking.html"><i class="fa-solid fa-route"></i> View all</a>
+          </div>
+        </div>
+        <div class="disclaimer">AI triage is advisory and always reviewed by a person. For emergencies, contact official emergency services directly.</div>
+        <section class="grid grid-stats" id="stats"></section>
+        <section class="grid grid-2" style="margin-top:1rem">
+          <div class="card">
+            <div class="card-head"><h2>Monthly activity</h2></div>
+            <div class="chart-box"><canvas id="trend-chart" aria-label="Monthly complaint trend"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Recent complaints</h2><a class="small" href="tracking.html">See all</a></div>
+            <div id="recent"></div>
+          </div>
+        </section>`;
+
+      const statsEl = document.getElementById("stats");
+      CIS.setLoading(statsEl, 1);
+      const cards = [
+        { key: "total_complaints", label: isOfficer ? "Assigned to me" : "Complaints filed", icon: "fa-folder-open", cls: "" },
+        { key: "pending_complaints", label: "Open or pending", icon: "fa-hourglass-half", cls: "warning" },
+        { key: "under_investigation", label: "Under investigation", icon: "fa-magnifying-glass", cls: "" },
+        { key: "resolved_complaints", label: "Resolved or closed", icon: "fa-circle-check", cls: "success" },
+      ];
+
+      try {
+        const stats = await CIS.api("/api/dashboard/statistics");
+        statsEl.innerHTML = cards.map((c) => `
+          <div class="card stat ${c.cls}">
+            <div class="stat-icon"><i class="fa-solid ${c.icon}"></i></div>
+            <div><div class="stat-value" data-count="${stats[c.key]}">${stats[c.key]}</div>
+            <div class="stat-label">${c.label}</div></div>
+          </div>`).join("");
+      } catch (err) {
+        statsEl.innerHTML = `<div class="card muted">Statistics could not be loaded.</div>`;
+      }
+
+      try {
+        const trend = await CIS.api("/api/dashboard/trends");
+        new Chart(document.getElementById("trend-chart"), {
+          type: "line",
+          data: {
+            labels: trend.months.map((m) => m.month),
+            datasets: [{
+              label: "Complaints", data: trend.months.map((m) => m.count),
+              borderColor: "#06b6d4", backgroundColor: "rgba(6,182,212,0.15)", fill: true, tension: 0.35,
+            }],
+          },
+          options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } },
+        });
+      } catch (err) { /* chart is optional */ }
+
+      const recentEl = document.getElementById("recent");
+      CIS.setLoading(recentEl, 4);
+      try {
+        const rows = await CIS.api("/api/complaints?limit=6");
+        recentEl.innerHTML = rows.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>ID</th><th>Category</th><th>Priority</th><th>Status</th></tr></thead>
+            <tbody>${rows.map((c) => `
+              <tr style="cursor:pointer" onclick="location.href='details.html?id=${c.id}'">
+                <td><a href="details.html?id=${c.id}">${CIS.esc(c.complaint_id)}</a></td>
+                <td>${CIS.esc(c.category)}</td>
+                <td>${CIS.priorityBadge(c.priority)}</td>
+                <td>${CIS.statusBadge(c.status)}</td>
+              </tr>`).join("")}</tbody>
+          </table></div>` : CIS.emptyState("fa-inbox", isOfficer ? "No cases assigned yet." : "You have not filed any complaints yet.");
+      } catch (err) {
+        recentEl.innerHTML = CIS.emptyState("fa-triangle-exclamation", "Recent complaints could not be loaded.");
+      }
+    })();
+  </script>
+</body>
+</html>
